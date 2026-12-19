@@ -1,159 +1,91 @@
 ---
 name: app-teardown
-description: Research an installed app or Windows desktop client end-to-end — launch it, capture every reachable page as screenshots, then deliver a page hierarchy tree, per-page breakdown, feature list, tech forensics and a self-contained HTML report. Use when asked to 调研 / 拆解 / 扒 / 做页面树 for a mobile app, a PC client, or a web app.
-whenToUse: The user asks to 调研某个 App / 客户端 / 软件, wants a 页面层级树 / 功能清单 / 页面结构图 / 竞品拆解, or references a previous 调研 report and asks for the same treatment on another product.
+description: "以业务决策为起点开展产品研究，按需组合业务诊断、竞品分析、用户与合作伙伴研究、数据分析、产品拆解和验证方案；保留 Android/Windows 实测、技术取证、截图及报告能力。适用于产品经理提出业务问题、竞品调研、用户/CP研究或单纯 App 页面拆解。"
 ---
 
-# App / 客户端逐页调研（页面树 + 功能清单）
+# App Teardown｜Product Research Workbench
 
-一套可复用的"装到机器上、逐页点开、拍下来、写成文档"的流程。适用于 Android App、Windows 桌面客户端、以及内嵌 H5 的产品。
+把业务问题转化为证据、产品机会、优先级和验证计划。按任务选择模块，不要求每次完成全部研究，也不以页面数、报告长度代表研究质量。用户明确只要页面拆解时，直接走产品拆解流程。
 
-## 包内地图（SKILL.md 只是目录，干活的是下面这些）
+## 任务路由
 
-| 文件 | 什么时候看 |
-|---|---|
-| `references/windows.md` | 目标是 Windows 客户端（截图 / 点击 / 提权） |
-| `references/android.md` | 目标是 Android App（adb / uiautomator） |
-| `references/forensics.md` | 做安装目录与系统取证 |
-| `references/external.md` | 查官网 / 定价 / 主体 / 口碑 / 竞品 |
-| `references/writing.md` | 写结论和页面描述前（反例→正例） |
-| `references/report.md` | JSON 字段全表、三种产出、截图规范 |
-| `references/pitfalls.md` | 卡住时先翻（15 条真实踩坑） |
-| `examples/etalien-pc.json` | 要抄数据结构时（真实项目 17 页） |
-| `scripts/win_cap.ps1` | 按窗口类名截图；`-list` 枚举所有窗口 |
-| `scripts/win_ctl.ps1` | 序列化点击：`-seq "click:165,41\|cap:..."` |
-| `scripts/win_admin.ps1` | 目标以管理员运行时，用同权限执行 |
-| `scripts/adb.ps1` | Android 的 shot / dump / tap / swipe / text |
-| `scripts/make_shots.py` | png → jpg（1000px，q84） |
-| `scripts/build_report.py` | JSON → HTML + MD + 飞书版，一条命令 |
-| `scripts/report_lib.py` | 渲染器（build_report 依赖，别单独改接口） |
-| `scripts/verify_report.py` | 交付前自检（图片 / 条数 / 编号 / 章节） |
-| `templates/report.md` / `report.json` | 报告骨架 / 数据模板 |
+识别用户主要目标并组合模块。业务专项执行前读取 `workflows/research-planning.md` 并形成 Research Plan；复杂专项首轮交付目标理解、初步问题树、范围、计划、关键资料需求和建议先做阶段。用户要求直接研究时按现有信息继续，不等待确认：
 
-**时间预算**：摸底 5 分钟 + 静态取证 15 分钟 + 逐页下钻 30–50 分钟 + 外部调研 20 分钟 + 写文档 40 分钟。超过 3 小时说明范围没收敛。
+- **产品拆解**：定位、页面/状态、交互、机制、体验、技术观察。使用 `workflows/app-exploration.md` 和现有 Android/Windows 脚本。
+- **竞品调研**：先按目标选择直接竞品、替代方案、标杆机制，再分析其适用条件。使用 `workflows/competitor-research.md`。
+- **业务专项**：业务目标、问题树、指标与证据计划、相关方研究、机会和验证。使用 `workflows/business-driven-research.md`。
+- **用户/合作伙伴研究**：分别规划 C 端及 B 端对象、访谈/观察和端到端体验。使用 `workflows/user-research.md`；CP 接入场景另看 `workflows/b2b-research.md`。
+- **完整产品研究**：只组合回答问题所必需的模块；数据诊断和实验设计参见 `workflows/data-diagnosis.md`、`workflows/product-validation.md`。
 
-## 产出物（一次交付四件）
+平台/双边市场专项同时读取 `references/platform-economics.md`；涉及商业模式、价值交换、供需关系、平台生态或收入/成本/激励时读取 `references/business-models.md`。数据口径按 `references/metrics-dictionary.md`。竞品调研在需要分类/选择替代方案、比较标杆机制或判断迁移条件时读取 `references/competitor-framework.md`。简单页面拆解不触发完整业务研究，单纯竞品研究不强制访谈。业务报告的关键结论必须关联项目 `evidence-register.md` 中的证据 ID。主流程：识别任务→目标/决策→计划→问题树/证据需求→按需研究→证据综合→机会/优先级→验证→报告。
 
-| 文件 | 说明 |
-|---|---|
-| `<产品>_页面层级树与功能清单.md` | 主报告：基本盘、结论、层级树、页面索引、逐页拆解、功能清单、技术观察、产品判断、方法边界；图片引用 `shots/` |
-| `<产品>_单文件版.md` | 同上，但图片内嵌为 data URI（`<img src="data:image/jpeg;base64,...">`），单个 .md 就能发给别人；部分渲染器（GitHub）不显示 data URI，本地 Typora/VS Code 正常 |
-| `<产品>_页面树.html` | **桌面版**单文件：侧栏导航 + 可视结构图（截图节点）+ 卡片 + 表格，图片 base64 内嵌，双击即开 |
-| `<产品>_页面树_手机版.html` | **手机版**单文件：单列自适应、顶部胶囊导航、结构图竖排、表格横滑、点图全屏；图片按 760px 重压，体积约为桌面版一半 |
-| `feishu_doc.md` | 图片路径 `@./shots/`，直接用 lark-cli 写入飞书 |
+## 工作原则
 
-页面数量目标：**≥ 15 个页面/状态**。少于 10 个通常意味着下钻不够或漏了弹窗层。
+1. 先确认决策目标和问题，再选择调研方法；不从截图或功能点直接跳到方案。
+2. 利用用户已给信息和可查证资料。只有关键缺口会改变研究路径或结论时，才问最重要的问题；其余明确记录为假设并继续可做部分。
+3. 将目标拆成可验证问题与证据计划。业务问题（如“CP接入少”）不能直接推导为功能需求。
+4. 先找内部数据、客户反馈、历史记录和团队知识，再补充公开资料、竞品实测、用户/伙伴研究。记录来源、时间、样本和局限。
+5. 始终区分 **已验证事实**（可追溯证据）、**合理推断**（由事实推导）、**待验证假设**（尚无充分证据）与 **产品机会**（证据支持且值得行动）。不把推断写成事实。
+6. 建议优先级要比较用户价值、商业价值、成本、风险、依赖和验证难度；RICE/ICE 仅作讨论工具，不机械打分。
+7. 结论回到决策：做什么、为什么、证据强弱、代价/风险、下一步如何验证。避免无依据的确定性和泛化建议。
+8. 研究深度由决策风险和问题复杂度决定。页面数、字数、每页要点数不是通用门槛。
 
-三条命令出全部产物（`scripts/` 与 `templates/` 可直接复制到调研目录）：
+## 业务研究主流程
 
-```powershell
-python scripts\make_shots.py <png目录> .\shots            # png → shots/*.jpg（1000px）
-python scripts\build_report.py my_report.json --root .    # → 桌面 html / 手机 html / md / 单文件 md / 飞书 md
-python scripts\verify_report.py my_report.md              # 交付前自检
-# 报告内容写在 JSON 里（结构见 templates/report.json），不要把文案焊进脚本
-```
+1. **业务背景**：目标、现状、目标用户/客户、时间范围、约束、待做决策。区分用户陈述与自行查证内容。
+2. **问题拆解**：将目标分解为可研究问题，覆盖适用的 C 端、B 端、平台运营、商业化和技术接入侧；标明因果关系待证之处。
+3. **内部诊断**：盘点数据、漏斗、反馈、运营记录和团队访谈。区分结果、过程、诊断、护栏指标；关键指标按 `references/metrics-dictionary.md` 定义。无数据时用 `templates/data-requirements.md` 形成正式取数需求，不虚构数值。
+4. **研究设计**：每个问题对应证据来源、方法、样本/对象、判断标准及限制。选择最小充分路径，可组合数据分析、访谈、观察、竞品实测和产品拆解。
+5. **执行研究**：留存观察记录、截图、原话（经允许）、数据口径和来源。竞品机制需解释其解决的问题、成立条件及迁移条件。
+6. **综合归因**：使用项目证据登记表保存原始材料及结论链接，整理事实、推断、假设；关键结论关联结论 ID 和证据 ID。证据字段模板见 `templates/evidence-register.md`，结论分类、证据强度和推理要求见 `references/research-evidence.md`。
+7. **机会与决策**：提出少量可行动机会，比较备选方案、价值、成本、风险、依赖；明确推荐及不确定性。
+8. **验证闭环**：写清问题→假设→方案→实验/试点→指标→护栏→观察周期→成功/失败判据→后续决策。结束时确认关键决策问题已回答到足以行动；否则说明不确定性、缺失证据和下一步。
 
-## 流程
+## 研究模块
 
-### 0. 先摸清对象（5 分钟，别急着点）
+### C 端
 
-- 找安装位置：卸载注册表 → `DisplayName / DisplayVersion / Publisher / InstallLocation`；开始菜单与桌面快捷方式。
-- 确认是哪个端：Windows 客户端 / Android（`adb shell pm list packages | findstr <关键字>`）/ 纯 Web。
-- 记下版本号、签名主体、安装时间——这些直接进报告"基本盘"。
-- 看有没有已登录账号：客户端缓存、`shared_preferences`、hive、Cookies。**账号状态决定你能不能看到内页。**
+按目标用户分群，研究触达、入口发现、激活、核心体验、复访/留存及流失原因。方法可选访谈、行为观察、可用性测试、旅程分析及行为数据分群。避免把少量访谈当作总体比例证据。
 
-### 1. 静态取证（可与运行并行）
+### B 端与合作伙伴
 
-读 `references/forensics.md`。最少拿到：安装体积与文件数、exe 签名、内核驱动/服务、网络端点、H5 域名、设备指纹。
+区分现有、潜在、流失/拒绝合作对象。围绕获客、合作条件、认证、技术接入、审核、上线、流量、收益、数据与持续经营研究。尽可能做端到端实测：记录步骤、材料、耗时、阻塞、失败原因和人工介入；没有实际权限时标记未验证环节。
 
-### 2. 跑起来并截图
+### 竞品
 
-- **Android**：读 `references/android.md`（adb + uiautomator dump + screencap + 坐标点击）；`scripts/cap.ps1` 是现成的「截图 + 控件树文本」脚本，复制到调研目录直接用。
-- **Windows**：读 `references/windows.md`（窗口捕获 + 相对移动闭环点击 + 提权）；`scripts/win_ctl.ps1` 负责列窗/截图/点击，`scripts/win_admin.ps1` 负责以管理员身份跑同一个脚本。
-- 关键：**先确认输入能进去**。点一个 tab，截图对比；如果画面纹丝不动，不要继续点，去看"输入为什么被丢"（见 pitfalls 第 1 条）。
+按业务目标划分直接竞品、替代方案、标杆机制，不因“都有某功能”就视为同类。比较定位/商业模式、用户场景、获客入口、供给生态、分发、体验与留存、商业化、B 端接入运营、壁垒、可借鉴机制及迁移条件。来源注明一手实测、官方资料或第三方资料。
 
-### 3. 逐页下钻（L0 → L3）
+### 数据诊断与指标
 
-1. 一级 Tab 全部点一遍，每个 Tab 截 1 张（首屏）。
-2. 每个 Tab 里点 1–2 个代表性子项（弹窗、详情、二级页）。
-3. 弹窗层单独算页面：设置、账号、兑换、支付、权限请求。
-4. 列表页滚动一屏，确认"还有没有更多"。
-5. 碰到"点了没反应"，先在报告里记为缺陷，不要反复点（可能是前置条件不满足或二次确认缺失，见 pitfalls）。
+先定义口径、时间窗、分群和数据质量，再看漏斗/趋势/留存/异常。示例：C 端可看入口曝光→点击→访问→启动→有效体验→复访；B 端可看潜在 CP→有效线索→意向→认证→接入→审核上线→持续经营。指标树需结合实际业务改写。收入等结果指标要配体验、留存等护栏。
 
-分页命名：`01_xxx.jpg` 顺序编号，编号顺序 = 报告里页面索引的顺序。
+## 输出要求
 
-### 4. 外部信息（15–20 分钟）
+按任务交付适量成果，业务专项通常包括：
 
-读 `references/external.md`。至少覆盖：官网最新版本、定价、主体/备案、口碑与投诉、合规背景、竞品价格。
-**一手截图永远优先于二手说法**——本次就有外部调研说"PC 端没有时长包"，被客户端截图直接推翻。
+1. 决策摘要与业务背景；
+2. 研究问题、范围及方法；
+3. 证据与发现（来源、事实/推断/假设分开）；
+4. 业务诊断与问题归因；
+5. 机会、备选方案与优先级理由；
+6. 推荐决策、风险与待补证据；
+7. 验证计划和指标/护栏；
+8. 按需附页面拆解、竞品矩阵、访谈/数据附录。
 
-### 5. 写文档
+单纯拆解沿用 `templates/report.md`、`templates/report.json` 和 `scripts/`。HTML 报告可视为按需产物，不要求每个业务研究都生成。报告不必填满所有章节。
 
-- 报告骨架：`templates/report.md`。章节顺序固定，便于跨产品横向对比。
-- 一条命令出三份：`python scripts\build_report.py my_report.json --root .` → `<SLUG>.html`（单文件、截图内嵌）+ `<SLUG>.md` + `feishu_doc.md`。数据字段见 `references/report.md`，示例见 `examples/etalien-pc.json`。
-- 结构图要**可视**：数据里加 `LANES`（五条泳道）+ `ROWS`（弹窗层/隐藏层），节点会变成可点跳转的链接；不要只放 `pre` 文本树。
-- 截图处理：`scripts/make_shots.py`（png → jpg，1000px，质量 84）。
+## 安全与研究边界
 
-### 6. 校验与收尾
+- 优先使用用户授权的测试账号和公开可见信息；不把读取缓存、Cookies 或本地认证数据作为默认步骤，不读取密码、令牌等凭据。
+- 不进行真实支付、发验证码、注销/修改账号、授予权限等操作；涉及这些动作时停止在安全确认点并说明需要的授权/替代方案。
+- 对可能改变系统或业务状态的操作先评估影响；修复、加速、外挂等高影响功能不作为常规研究步骤。
+- 访谈记录遵循用户同意与最小必要原则；匿名化敏感身份信息。
+- 记录无法访问、样本偏差、数据缺失、未实测环节，不用猜测填补。
 
-- [ ] `python scripts\verify_report.py <SLUG>.md` 通过（图片、条数、编号、章节）
-- [ ] 每个页面都写了：路径、类型、说明、要点、跳转、限制
-- [ ] 技术观察有具体数字（体积、端口、驱动、路由表大小）
-- [ ] "没做到的部分"写清楚（未支付、未开加速、点了没反应）
-- [ ] 客户端退出、系统状态复原、临时文件清理
+## 旧版桌面与移动端能力
 
-## 发布到飞书（可选）
+Android 操作见 `references/android.md`，Windows 见 `references/windows.md`，静态取证见 `references/forensics.md`，外部资料见 `references/external.md`。`cap.ps1` 的输入须有 `-ConfirmAction`，截图/控件树须有 `-ConfirmDataCapture`；`win_ctl.ps1` 的 click/focus 与 capture 分别需要对应开关；提权需用户授权、`-ConfirmElevation` 和 Windows UAC。脚本门禁不允许真实支付、注销/修改账号、权限授予或生产发布。截图整理和 HTML 构建见 `scripts/make_shots.py`、`scripts/build_report.py`；按 `templates/report.json` 提供数据。仅在产品拆解确有助于回答研究问题时执行全量页面探索。
 
-`feishu_doc.md` 已经按飞书格式写好图片路径（`@./shots/xxx.jpg`），用 lark-cli 直接灌进目标文档：
+## 目录
 
-```powershell
-& $lark docs +fetch  --doc "<文档URL>"                       # 先确认能读、看是否已有内容
-& $lark docs +update --doc "<文档URL>" --command overwrite --doc-format markdown --content "@./feishu_doc.md"
-& $lark docs +fetch  --doc "<文档URL>" --doc-format markdown  # 回读校验章节与图片
-```
-
-写入失败的三种真实原因（按概率排序）：
-
-1. **没有编辑权**：`4030004 No permission to operate on this document`。机器人/账号必须先在协作者名单里（wiki 页面：右上「分享 → 添加协作者」）。
-2. **用户 token 过期**：`auth status` 里 `tokenStatus: expired`。用 `auth login --no-wait --json` 走设备码重新授权，再 `auth login --device-code <code>`。
-3. **登录态存不下**：`~/.lark-cli` 与 `%LOCALAPPDATA%\lark-cli\keysigner` 必须可写，否则 DPoP key 建不出来（报 `failed to acquire key storage lock`）。沙箱只允许写工作区时，要么给一次更高权限，要么改用机器人身份。
-4. Markdown 里的图片会逐张上传，单张 ≤ 20MB；30+ 张图一次写入要留足超时（≥ 5 分钟）。
-
-## 硬规则（血泪版）
-
-1. **Windows 上，客户端以管理员运行时，你的注入会被 UIPI 丢弃。** 表现为：鼠标不动、点击无效、键盘无反应。解决：用 `scripts/win_admin.ps1` 以同等权限跑点击脚本。不要怀疑坐标，先查权限。
-2. **`SetCursorPos` 可能失败**（返回 false / 错误 203），但 `mouse_event` 相对移动通常可用。点击一律走"读当前位置 → 相对小步移动 → 闭环收敛 → 按下抬起"。
-3. **窗口会被拖走**（无边框窗口的上半部分常是拖拽区）。每次动作前重读 `GetWindowRect`，不要缓存坐标。
-4. **PowerShell 5.1 按 ANSI 读 .ps1**。脚本里有中文就会乱码导致匹配失败。所有 `.ps1` 保持纯 ASCII；要中文就写 UTF-8 BOM。
-5. **PowerShell 变量不区分大小写**：`$h`（窗口句柄）和 `$H`（窗口高度）是同一个变量，一次赋值就把句柄冲掉了。命名一律 `$winH/$winW/$hwnd`。
-6. **提权进程的 stdout 收不到**。`Start-Process -Verb RunAs` 后把输出重定向到文件，再 `Get-Content`。
-7. **不要碰钱和账号**：停在扫码页、不发验证码、不点注销、不做真实支付。
-8. **不要开危险功能**：准星、外挂类、修复工具（可能改 hosts）、加速（会改路由）——除非调研必需，且用完立刻停。
-9. **修复类工具往往没有二次确认**。点了就执行。先截图 hover 态，再决定要不要真点。
-10. **外部信息要标来源性质**：官网一手 / 渠道半官方 / 第三方媒体（可能软文）/ 用户传闻。软文不要当结论。
-11. **手机截图的预览尺寸 ≠ 物理像素**。`read_image` 给的是缩放图（如 869×1918），`adb input tap` 要物理像素（如 1224×2700）：比例 = `wm size` 的宽 / 预览宽（本例 1.409）。不换算就会"点哪哪不对"，而且看起来像 App 的 bug。
-12. **`uiautomator dump` 只对原生 View 有效**。自绘 / Flutter / Unity 页面只返回 1–3 个容器节点，最多加底栏几个 TextView；这种页面只能截图判读，弹层、设置、关于通常是原生，可以 dump 取精确坐标。
-13. **`Set-Content -Encoding UTF8` 会写 BOM**，Python `json.load` 直接炸。要么用 ASCII 写 JSON，要么读的时候 `encoding="utf-8-sig"`。另外 `$HOME` 是只读自动变量，参数别叫 `-Home`。
-
-## 文件结构
-
-```
-<workspace>/<product>/
-  cap.ps1 / win_ctl.ps1        运行期脚本（从 scripts/ 复制）
-  L0_home.png ...              原始截图（保留，便于重裁）
-  strings.txt                  可选：二进制里抠出的 UI 字符串
-  report_data.json             报告内容（结构见 templates/report.json）
-  report/
-    <产品>_页面层级树与功能清单.md
-    <产品>_页面树.html
-    feishu_doc.md
-    shots/01_xxx.jpg ...
-```
-
-## 产出质量基线
-
-- 报告 15k–20k 字符；每个页面 3 条要点起步。
-- 结论 4–5 条，必须包含"它靠什么赚钱"和"它真正的竞品是谁"。
-- 技术观察 ≥ 8 行，且每行有可核验的数字或路径。
-- 风险清单 ≥ 4 条，每条能对应到具体页面或组件。
-- 落飞书后必须 `docs +fetch` 回读一次：章节数、图片数、表格是否完整。
+业务工作流位于 `workflows/`（业务任务先读 `research-planning.md`）；方法参考位于 `references/`；模板位于 `templates/`；原有脚本位于 `scripts/`。业务专项报告使用 `templates/business-report.md`，页面拆解继续用旧 `report.md`、`report.json`，分开维护。业务研究计划与综合研究调用项目证据登记模板，竞品/商业模式参考按任务条件调用。`examples/` 中的 benchmark 是模拟演练，不是真实经营事实。

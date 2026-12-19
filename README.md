@@ -1,63 +1,80 @@
-# app-teardown
+# App Teardown｜Product Research Workbench
 
-> 把一个 App / Windows 客户端，按「逐页截图 → 页面层级树 → 功能清单 → 可交付文档」跑成一条可复用流程。
+**当前版本：**V2.2（Final Polish 收尾版）  
+**定位：**供产品经理使用的产品研究工作台，以业务决策为起点，按需组合业务诊断、竞品研究、用户/合作伙伴研究、数据分析、产品拆解和验证设计。
 
-一套给 AI Agent 用的调研 skill：装到机器上、逐页点开、拍下来、写成人能看的报告。适用于 Android App、Windows 桌面客户端、内嵌 H5 的产品。
+V2.2 已完成公开资料研究与研究准备能力的阶段性验收。**真实业务价值仍未完成验证**：研究环境是否有内部数据、真实用户/合作伙伴访问和实际产品权限，取决于具体项目；本 Skill 不承诺自动取得这些证据或替代业务决策人。
 
-## 它做什么
+## 适用场景
 
-- **逐页下钻**：一级 Tab → 二级页 → 弹窗层 → 支付/H5，每页一张真实截图。
-- **静态取证**：安装体积、签名主体、内核驱动、路由表、缓存、WebView2、网络端口。
-- **外部核对**：官网版本、定价、备案主体、口碑、竞品价格，标注来源可信度。
-- **一份数据，五份产出**：内容写进一个 JSON，一条命令生成桌面 HTML / 手机 HTML / Markdown / 单文件 Markdown / 飞书版。
+- 需要先定义业务决策，再诊断供给、分发、转化、留存、收入或合作伙伴经营问题。
+- 比较直接竞品、用户替代方案、商业模式标杆或可迁移机制。
+- 规划 C 端用户、B 端 CP/合作伙伴访谈与行为观察。
+- 在授权环境中拆解 Android App 或 Windows 客户端的页面、状态、交互和可见机制。
+- 设计机会优先级、指标、验证试点或实验计划。
 
-## 产出
+用户只要求页面拆解时走拆解路径；纯竞品问题不强制执行完整业务计划。复杂业务研究先生成计划，按需组合工作流。
 
-| 文件 | 说明 |
-|---|---|
-| `report.html` | 桌面版单文件：侧栏导航 + 可视结构图 + 页面卡片 + 表格 |
-| `report_mobile.html` | 手机版单文件：单列自适应，体积约为桌面版一半 |
-| `report.md` | Markdown，图片引用 `shots/` |
-| `report_single.md` | 单文件 Markdown，图片 base64 内嵌，可直接转发 |
-| `feishu_doc.md` | 飞书文档版，`@./shots/` 路径 |
+## 核心能力
 
-## 安装
+- 业务简报、Research Plan、Problem Tree 和证据/数据需求。
+- 事实、推断、假设、机会分开记录；关键结论可追溯到证据 ID。
+- 竞品卡、竞品矩阵、访谈提纲/记录、指标口径和证据登记。
+- Opportunity Map、Experiment Plan 和 Business Report；页面拆解报告继续独立使用 `report.md` / `report.json`。
+- Android adb 截图/观察、Windows 窗口捕获、截图整理和 HTML/Markdown 页面报告生成。
 
-```bash
-git clone <this-repo> ~/.dsh/skills/app-teardown
-# Windows: C:\Users\<you>\.dsh\skills\app-teardown
+## 使用入口
+
+安装时保留压缩包内唯一的 `app-teardown-v2.2/` 根目录，并从 [`SKILL.md`](SKILL.md) 进入。Skill 会根据任务路由到 `workflows/`，再按需读取 `references/` 和 `templates/`。
+
+目录结构：
+
+```text
+app-teardown-v2.2/
+├── SKILL.md
+├── README.md
+├── workflows/       # 8 条研究工作流
+├── references/      # 研究方法、指标、证据和安全边界
+├── templates/       # 研究产物与页面报告模板
+├── scripts/         # Android/Windows 操作辅助、截图与报告构建
+├── examples/        # Benchmark、案例和反向测试
+├── V21-DELIVERY.md  # V2.1.1 历史交付记录
+└── V22-DELIVERY.md  # V2.2 交付记录与 Final Polish 说明
 ```
 
-## 使用
+## 环境要求
 
-在 Agent 输入框里输入 `/` 选择 `app-teardown`，或者直接说人话：
+- **Android 研究：**Windows + PowerShell、Android Debug Bridge（adb）和用户授权的测试设备/账号。只在授权设备上执行；先读 `references/android.md`。
+- **Windows 客户端研究：**Windows PowerShell 5.1。窗口捕获/点击和管理员辅助脚本有独立确认开关；提权还需用户确认 Windows UAC。先读 `references/windows.md`。
+- **截图/报告工具：**Python 3 和 Pillow；按需用 `scripts/make_shots.py` 将项目 PNG 转为 JPEG，再用 `scripts/build_report.py` 构建 HTML 和 Markdown。Python 依赖未随 ZIP 安装。
+- **只做桌面资料研究：**无需 Android 设备或 Windows 客户端权限；浏览器/数据权限由研究者按组织规则管理。
 
-```
-调研一下这个客户端：E:\apps\XX
-按上次的格式，给 XX 做一份页面树 + 功能清单
-```
+## 安全使用
 
-## 前置条件
+- 只使用用户授权的测试项目、设备和数据。不要读取或导出密码、Cookie、令牌等认证信息。
+- 不在真实账号执行支付、发验证码、注销/改账号、授予系统权限或生产发布等操作。
+- `cap.ps1`、`win_ctl.ps1` 和 `win_admin.ps1` 的开关与安全门禁按对应参考文档使用；不得绕过门禁。
+- Python 报告脚本的输入和输出路径必须位于所选项目目录内。已有 JPG、`pages.json`、HTML 或 Markdown 默认拒绝覆盖；只有明确传入 `--overwrite` 才会替换，运行前先检查目标文件。
+- 访谈须获得相应同意；使用最小必要字段并脱敏。未执行的访谈不能生成虚构记录。
 
-- 能运行目标的机器：Windows 本机 / Android 真机 + adb / 模拟器
-- 目标已安装并尽量已登录
-- Windows 客户端常以管理员运行，脚本需要能提权
-- Python 3 + Pillow（生成 HTML / MD）
+## 如何阅读案例与 Benchmark
 
-## 目录
+- [`examples/benchmark-results.md`](examples/benchmark-results.md)：A 普通 App 拆解、B 小游戏竞品机制、C 芒果小游戏双端增长的汇总。
+- `examples/benchmark-b/`、`examples/mango-mini-game/`：竞品卡、矩阵及芒果案例填写产物。
+- `examples/v2.2-evaluation/README.md`：Reddit、Trello、芒果小游戏三案例，以及“错误假设、缺失数据、目标冲突”三项反向测试。
+- 案例中的模拟数据与示例输出只用于验证工作流，不代表真实企业数据或 Skill 对所有研究结果的保证。
 
-```
-SKILL.md            入口：流程、包内地图、硬规则
-references/         平台操作、取证、写作、格式、踩坑
-scripts/            截图 / 点击 / 提权 / adb / 报告生成 / 自检
-templates/          报告骨架与 JSON 模板
-examples/           真实项目数据（外星仔加速器 PC 版，17 页）
-```
+- [`examples/v2.2-final-polish/regression-report.md`](examples/v2.2-final-polish/regression-report.md)：本次纯竞品、复杂业务诊断、实验验证三条流程的路由与产物回归记录。
 
-## 边界
+## 能力边界
 
-不支付、不发短信验证码、不点注销、不开准星等危险功能；加速类用完立即停，退出客户端并复原系统状态。
+- Skill 提供研究设计、结构和执行辅助，不会自动获得内部数据、账号、后台、客户访谈或真机权限。
+- 官方资料可证明公开声明或文档机制，不单独证明用户采用、经营效果或因果关系。
+- 竞品机制不能脱离本产品用户、流量、供给、组织和成本条件直接迁移。
+- V2.2 的真实业务价值仍需在获得授权和真实证据后验证；对样本、统计口径和未执行步骤应明确披露。
 
-## License
+## 版本记录
 
-MIT
+- [`V21-DELIVERY.md`](V21-DELIVERY.md)：保留的 V2.1.1 历史交付记录。
+- [`V22-DELIVERY.md`](V22-DELIVERY.md)：V2.2 基线与本次 Final Polish 修改/测试记录。
+

@@ -12,8 +12,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\win_ctl.ps1 -Action li
 记下目标 `hwnd`，以及它是「有边框」还是「无边框自绘」。
 
 ```powershell
-.\win_ctl.ps1 -Action capture -Hwnd 123456 -Out .\L0_home.png
-.\win_ctl.ps1 -Action click -Hwnd 123456 -X 120 -Y 340      # 相对窗口左上角
+ .\win_ctl.ps1 -Action capture -Hwnd 123456 -Out .\L0_home.png -ConfirmDataCapture
+ .\win_ctl.ps1 -Action click -Hwnd 123456 -X 120 -Y 340 -ConfirmAction # 相对窗口左上角
 ```
 
 `-X/-Y` 一律是**相对窗口客户区左上角**的坐标，脚本内部会重读 `GetWindowRect` 再换算成屏幕坐标，
@@ -41,10 +41,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\win_ctl.ps1 -Action li
 鼠标键盘注入也可能被拦。表现为：脚本无报错，但界面纹丝不动。
 
 判断：`Get-Process <name> | Select-Object Id,Path` 之后看能否 `OpenProcess`；或用任务管理器
-看「以管理员身份运行」。解决：用 `scripts/win_admin.ps1` 以同等权限启动你的脚本。
+看「以管理员身份运行」。仅当普通权限确实无法完成用户要求的只读观察，且用户明确授权提权时，才用 `scripts/win_admin.ps1`；UAC 提示由用户确认。不得通过提权绕过账号/交易/生产环境安全边界。优先用非提权方法。
+
+`win_ctl.ps1` 的 click/focus 要 `-ConfirmAction`，capture 要 `-ConfirmDataCapture`；截图拒绝覆盖现有文件。提权调用需 `-ConfirmElevation` 且仍由用户通过 UAC。脚本参数门禁需在目标 Windows PowerShell 环境验证。
 
 ```powershell
-.\win_admin.ps1 -Script .\capture.ps1 -OutLog .\admin.log
+ .\win_admin.ps1 -Script .\capture.ps1 -OutLog .\admin.log -ConfirmElevation
 ```
 
 提权进程的 stdout 拿不到，所以脚本自己把日志写文件，`win_admin.ps1` 轮询该文件回显。

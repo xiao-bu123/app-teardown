@@ -22,32 +22,121 @@ Data module contract (module-level names):
 """
 import base64
 import html as H
-import io
 import json
 import os
+import re
+import tempfile
+from pathlib import Path
 
 _cache = {}
 
+_WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+_WINDOWS_RESERVED.update(f"COM{i}" for i in range(1, 10))
+_WINDOWS_RESERVED.update(f"LPT{i}" for i in range(1, 10))
 
-def _b64(root, img_dir, name, maxw=0, quality=84):
-    key = (root, img_dir, name, maxw, quality)
+
+def resolve_project_root(root):
+    try:
+        resolved = Path(root).resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"cannot resolve project root {root!s}: {exc}") from exc
+    if not resolved.is_dir():
+        raise ValueError(f"project root is not a directory: {resolved}")
+    return resolved
+
+
+def _within(path, root):
+    try:
+        return os.path.normcase(os.path.commonpath([str(path), str(root)])) == os.path.normcase(str(root))
+    except ValueError:
+        return False
+
+
+def resolve_project_path(root, value, label, *, must_exist=False, expect_directory=False):
+    root = resolve_project_root(root)
+    if not isinstance(value, (str, os.PathLike)) or not os.fspath(value).strip():
+        raise ValueError(f"{label} must be a non-empty path")
+    raw = Path(value)
+    if ".." in raw.parts:
+        raise ValueError(f"{label} must not contain '..' path components: {value}")
+    candidate = raw if raw.is_absolute() else root / raw
+    try:
+        resolved = candidate.resolve(strict=must_exist)
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"cannot resolve {label} {value!s}: {exc}") from exc
+    if not _within(resolved, root):
+        raise ValueError(f"{label} resolves outside the project directory: {value}")
+    if must_exist:
+        if expect_directory and not resolved.is_dir():
+            raise ValueError(f"{label} is not a directory: {value}")
+        if not expect_directory and not resolved.is_file():
+            raise ValueError(f"{label} is not a file: {value}")
+    return resolved
+
+
+def _safe_component(value, label, *, html_id=False):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} must be a non-empty string")
+    component = value.strip()
+    if component in {".", ".."} or "/" in component or "\\" in component:
+        raise ValueError(f"{label} must be a single safe filename/identifier: {value!r}")
+    if any(ord(char) < 32 or char in '<>:"|?*' for char in component):
+        raise ValueError(f"{label} contains an invalid filename character: {value!r}")
+    if component.endswith((".", " ")):
+        raise ValueError(f"{label} must not end in a dot or space: {value!r}")
+    if component.split(".", 1)[0].upper() in _WINDOWS_RESERVED:
+        raise ValueError(f"{label} is reserved by Windows: {value!r}")
+    if html_id and not re.fullmatch(r"[A-Za-z0-9_-]+", component):
+        raise ValueError(f"{label} must contain only ASCII letters, digits, '_' or '-': {value!r}")
+    return component
+
+
+def _preflight_outputs(paths, overwrite, *, log_overwrite=True):
+    seen = set()
+    existing = []
+    for path in paths:
+        key = os.path.normcase(str(path))
+        if key in seen:
+            raise ValueError(f"multiple report outputs resolve to the same file: {path}")
+        seen.add(key)
+        if os.path.lexists(str(path)):
+            if path.is_dir():
+                raise ValueError(f"report output target is a directory: {path}")
+            if not overwrite:
+                existing.append(path)
+    if existing:
+        listing = ", ".join(str(path) for path in existing)
+        raise FileExistsError(f"report output already exists; pass --overwrite to replace: {listing}")
+    if log_overwrite and overwrite and any(os.path.lexists(str(path)) for path in paths):
+        print("--overwrite enabled; existing report output file(s) will be replaced.")
+
+
+def _write_outputs(root, contents, overwrite):
+    targets = [resolve_project_path(root, path, "report output") for path in contents]
+    _preflight_outputs(targets, overwrite)
+    for target in targets:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        resolve_project_path(root, target, "report output")
+    with tempfile.TemporaryDirectory(prefix=".report-stage-", dir=root) as stage_name:
+        stage = Path(stage_name)
+        staged = []
+        for index, (target, content) in enumerate(zip(targets, contents.values())):
+            staged_path = stage / f"{index:04d}.tmp"
+            with staged_path.open("w", encoding="utf-8", newline="\n") as stream:
+                stream.write(content)
+            staged.append(staged_path)
+        _preflight_outputs(targets, overwrite, log_overwrite=False)
+        for staged_path, target in zip(staged, targets):
+            os.replace(staged_path, target)
+    return targets
+
+
+def _b64(root, img_dir, name):
+    key = (root, img_dir, name)
     if key not in _cache:
-        path = os.path.join(root, img_dir, name + ".jpg")
-        if maxw:
-            try:
-                from PIL import Image
-                im = Image.open(path).convert("RGB")
-                if im.width > maxw:
-                    im = im.resize((maxw, int(im.height * maxw / im.width)), Image.LANCZOS)
-                buf = io.BytesIO()
-                im.save(buf, "JPEG", quality=quality, optimize=True)
-                _cache[key] = base64.b64encode(buf.getvalue()).decode()
-            except Exception:
-                with open(path, "rb") as f:
-                    _cache[key] = base64.b64encode(f.read()).decode()
-        else:
-            with open(path, "rb") as f:
-                _cache[key] = base64.b64encode(f.read()).decode()
+        image_path = resolve_project_path(root, Path(img_dir) / (name + ".jpg"), "report image", must_exist=True)
+        with image_path.open("rb") as f:
+            _cache[key] = base64.b64encode(f.read()).decode()
     return _cache[key]
 
 
@@ -55,9 +144,9 @@ def _esc(s):
     return H.escape(str(s), quote=False)
 
 
-def _img(root, img_dir, name, alt, cls="shot", maxw=0, quality=84):
+def _img(root, img_dir, name, alt, cls="shot"):
     return (f'<img class="{cls}" loading="lazy" src="data:image/jpeg;base64,'
-            f'{_b64(root, img_dir, name, maxw, quality)}" alt="{_esc(alt)}">')
+            f'{_b64(root, img_dir, name)}" alt="{_esc(alt)}">')
 
 
 HTML_SHELL = """<!DOCTYPE html>
@@ -128,31 +217,10 @@ HTML_SHELL = """<!DOCTYPE html>
   pre.tree {{ background:#0f0f16; border:1px solid var(--line); border-radius:14px; padding:18px; overflow:auto;
               font:12.6px/1.75 ui-monospace,Consolas,"Cascadia Mono",monospace; color:#cfd0e6; }}
   .note {{ border-left:3px solid var(--accent); background:#151222; padding:12px 16px; border-radius:0 10px 10px 0; color:#cfc8e6; font-size:13.5px; }}
+  .no-shot {{ min-height:120px; display:flex; align-items:center; justify-content:center; border:1px dashed var(--line); border-radius:10px; color:var(--dim); font-size:13px; }}
   footer {{ margin-top:60px; color:#5f5f78; font-size:12px; border-top:1px solid var(--line); padding-top:18px; }}
   #lb {{ position:fixed; inset:0; background:rgba(0,0,0,.92); display:none; align-items:center; justify-content:center; z-index:99; cursor:zoom-out; }}
   #lb img {{ max-width:92vw; max-height:92vh; border-radius:10px; }}
-  /* structure map */
-  .win {{ border:1px solid #2f2745; border-radius:16px; background:linear-gradient(160deg,#151024,#0f0f17); padding:14px; margin-top:8px; }}
-  .win-bar {{ display:flex; gap:8px; align-items:center; flex-wrap:wrap; padding:6px 8px 12px; border-bottom:1px dashed #2c2c40; }}
-  .tabpill {{ border:1px solid #3a2f5c; background:#1c1730; color:#d9ccff; border-radius:999px; padding:5px 12px; font-size:12.5px; }}
-  .lanes {{ display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:12px; margin-top:14px; }}
-  .lane {{ background:#12121b; border:1px solid #262638; border-radius:14px; padding:10px; }}
-  .lane-head {{ font-size:12.5px; color:#cfc4ff; font-weight:600; padding:4px 4px 8px; border-bottom:1px solid #262638; margin-bottom:4px; }}
-  .chain {{ padding-left:12px; border-left:1px dashed #33334c; margin-left:4px; }}
-  .node {{ position:relative; display:block; margin:9px 0; padding:7px 9px; border-radius:10px; background:#181822; border:1px solid #2a2a3a; color:inherit; text-decoration:none; transition:.15s; }}
-  .node:hover {{ background:#201a33; border-color:#4b3a7a; }}
-  .node::before {{ content:""; position:absolute; left:-14px; top:17px; width:10px; height:1px; background:#3a3a55; }}
-  .node b {{ display:block; font-size:12.4px; font-weight:600; color:#e6e0ff; }}
-  .node span {{ display:block; font-size:11px; color:#8f8fa8; line-height:1.45; margin-top:2px; }}
-  .k-func {{ border-left:3px solid var(--accent); }}
-  .k-content {{ border-left:3px solid var(--green); }}
-  .k-pay {{ border-left:3px solid var(--amber); }}
-  .k-sys {{ border-left:3px solid #5c9dff; }}
-  .rowlabel {{ margin:18px 2px 6px; font-size:12.5px; color:var(--dim); }}
-  .flat {{ display:grid; grid-template-columns:repeat(auto-fill,minmax(215px,1fr)); gap:10px; }}
-  .flat .node::before {{ display:none; }}
-  .legend {{ display:flex; gap:16px; flex-wrap:wrap; margin:14px 2px 2px; font-size:12px; color:var(--dim); }}
-  .legend i {{ display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:6px; vertical-align:middle; }}
   @media (max-width:900px) {{ aside {{ display:none; }} main {{ padding:24px 16px 80px; }} .grid {{ grid-template-columns:1fr; }} }}
   @media print {{
     aside, #lb {{ display:none !important; }}
@@ -192,8 +260,6 @@ HTML_SHELL = """<!DOCTYPE html>
     <div class="concl-wrap">{concl}</div>
   </section>
 
-  {map_sec}
-
   <section class="sec" id="tree">
     <div class="sec-head"><span class="sec-num">⌘</span><h2>页面层级树（全图）</h2></div>
     <p class="intro">括号内为层级（L0 一级 / L1 二级 / L2 三级）；箭头表示点击后的跳转。</p>
@@ -221,7 +287,6 @@ HTML_SHELL = """<!DOCTYPE html>
     <div class="sec-head"><span class="sec-num">⚙</span><h2>技术观察</h2></div>
     <table class="meta">{tech_rows}</table>
   </section>
-  {extra_tables}
 
   <section class="sec" id="observe">
     <div class="sec-head"><span class="sec-num">◎</span><h2>产品判断</h2></div>
@@ -250,133 +315,63 @@ HTML_SHELL = """<!DOCTYPE html>
 </html>"""
 
 
-def _map_html(data):
-    """Optional visual structure map. Data may provide LANES / ROWS / TABS / MAP_INTRO."""
-    lanes = getattr(data, "LANES", None)
-    if not lanes:
-        return ""
-
-    def node(n):
-        label, sub, kind, goto = (list(n) + ["", "", "func", ""])[:4]
-        cls = "k-" + str(kind or "func")
-        if goto:
-            return (f'<a class="node {cls}" href="#{_esc(goto)}">'
-                    f'<b>{_esc(label)}</b><span>{_esc(sub)}</span></a>')
-        return f'<div class="node {cls}"><b>{_esc(label)}</b><span>{_esc(sub)}</span></div>'
-
-    lane_html = "".join(
-        f'<div class="lane"><div class="lane-head">{_esc(l["title"])}</div>'
-        f'<div class="chain">{"".join(node(n) for n in l.get("nodes", []))}</div></div>'
-        for l in lanes)
-    rows = "".join(
-        f'<div class="rowlabel">{_esc(r["label"])}</div>'
-        f'<div class="flat">{"".join(node(n) for n in r.get("nodes", []))}</div>'
-        for r in getattr(data, "ROWS", []))
-    tabs = "".join(f'<span class="tabpill">{_esc(t)}</span>' for t in getattr(data, "TABS", []))
-    intro = getattr(data, "MAP_INTRO", "一个窗口，多条并列主线；下方是弹窗层与隐藏层。颜色区分内容/功能/付费/系统。")
-    return f"""<section class="sec" id="map">
-    <div class="sec-head"><span class="sec-num">⌗</span><h2>页面结构图（点节点跳到对应卡片）</h2></div>
-    <p class="intro">{_esc(intro)}</p>
-    <div class="win"><div class="win-bar">{tabs}</div><div class="lanes">{lane_html}</div>{rows}</div>
-    <div class="legend"><span><i style="background:#a06bff"></i>功能 / 交互</span>
-      <span><i style="background:#3ddc97"></i>内容 / 列表</span>
-      <span><i style="background:#ffb020"></i>付费 / 变现</span>
-      <span><i style="background:#5c9dff"></i>系统 / 内核</span></div>
-  </section>"""
-
-
-def _meta_rows(data):
-    return "".join(f"<tr><th>{_esc(k)}</th><td>{v}</td></tr>" for k, v in data.META)
-
-
-def _concl(pairs):
-    return "".join(f'<div class="concl"><h3>{_esc(c)}</h3><p>{_esc(t)}</p></div>' for c, t in pairs)
+def _validate_report_data(data):
+    required = ("SLUG", "TITLE", "SUB", "META", "CONCLUSIONS", "TREE", "SECTIONS", "CLEAN", "TECH", "OBSERVE", "METHOD")
+    missing = [name for name in required if not hasattr(data, name)]
+    if missing:
+        raise ValueError("report JSON missing required field(s): " + ", ".join(missing))
+    slug = _safe_component(data.SLUG, "SLUG", html_id=True)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", slug):
+        raise ValueError("SLUG must start with a letter/digit and contain only ASCII letters, digits, '_' or '-'")
+    if not isinstance(data.SECTIONS, list):
+        raise ValueError("SECTIONS must be a JSON array")
+    for field in ("META", "CONCLUSIONS", "CLEAN", "TECH", "OBSERVE", "METHOD"):
+        if not isinstance(getattr(data, field), list):
+            raise ValueError(f"{field} must be a JSON array")
+    for section_index, section in enumerate(data.SECTIONS, 1):
+        section_fields = ("id", "num", "title", "intro", "pages")
+        if not isinstance(section, dict) or any(field not in section for field in section_fields) or not isinstance(section.get("pages"), list):
+            raise ValueError(f"SECTIONS item {section_index} must include id, num, title, intro and a pages array")
+        _safe_component(section.get("id"), f"SECTIONS[{section_index}].id", html_id=True)
+        for page_index, page in enumerate(section["pages"], 1):
+            if not isinstance(page, dict):
+                raise ValueError(f"SECTIONS[{section_index}].pages[{page_index}] must be an object")
+            for field in ("code", "name", "path", "kind", "desc", "points", "next", "limit"):
+                if field not in page:
+                    raise ValueError(f"SECTIONS[{section_index}].pages[{page_index}] requires '{field}'")
+            _safe_component(page["code"], f"SECTIONS[{section_index}].pages[{page_index}].code", html_id=True)
+            if not isinstance(page["points"], list):
+                raise ValueError(f"SECTIONS[{section_index}].pages[{page_index}].points must be a JSON array")
+            image_name = page.get("img")
+            if image_name not in (None, ""):
+                image_name = _safe_component(image_name, f"SECTIONS[{section_index}].pages[{page_index}].img")
+                if image_name.casefold().endswith(".jpg"):
+                    raise ValueError("page img values are filename stems; omit the .jpg suffix")
+                page["img"] = image_name
+    if not isinstance(data.CLEAN, list) or not data.CLEAN or not isinstance(data.CLEAN[0], list):
+        raise ValueError("CLEAN must be a non-empty array of table rows")
+    return [page for section in data.SECTIONS for page in section["pages"]]
 
 
-def _index_rows(pages):
-    return "".join(
-        f'<tr><td><a href="#{p["code"]}">{p["code"]}</a></td><td>{_esc(p["name"])}</td>'
-        f'<td>{_esc(p["path"])}</td><td>{_esc(p["kind"])}</td><td>{_esc(p["desc"][:46])}…</td></tr>'
-        for p in pages)
+def _prepare_image_dir(data, root, pages, img_dir):
+    raw_dir = getattr(data, "IMG_DIR", "shots") if img_dir is None else img_dir
+    if not isinstance(raw_dir, (str, os.PathLike)) or not os.fspath(raw_dir).strip():
+        raise ValueError("image directory must be a non-empty project-local path")
+    has_images = any(page.get("img") for page in pages)
+    folder_path = resolve_project_path(
+        root, raw_dir, "image directory", must_exist=has_images, expect_directory=has_images
+    )
+    if has_images:
+        for page in pages:
+            if page.get("img"):
+                resolve_project_path(root, folder_path / (page["img"] + ".jpg"), "report image", must_exist=True)
+    return folder_path.relative_to(root).as_posix()
 
 
-def _index_cards(pages):
-    return "".join(
-        f'<div class="mi"><a class="mi-code" href="#{p["code"]}">{p["code"]}</a>'
-        f'<div class="mi-body"><b>{_esc(p["name"])}</b>'
-        f'<span>{_esc(p["path"])} · {_esc(p["kind"])}</span></div></div>'
-        for p in pages)
-
-
-def _sections_html(data, root, img_dir, maxw=0, quality=84, card_cls="card"):
-    out = []
-    for s in data.SECTIONS:
-        cards = []
-        for p in s["pages"]:
-            pts = "".join(f"<li>{_esc(x)}</li>" for x in p["points"])
-            cards.append(f"""
-      <article class="{card_cls}" id="{p['code']}">
-        <div class="card-head">
-          <span class="code">{p['code']}</span>
-          <h3>{_esc(p['name'])}</h3>
-          <span class="kind">{_esc(p['kind'])}</span>
-        </div>
-        <div class="path">{_esc(p['path'])}</div>
-        <figure>{_img(root, img_dir, p['img'], p['name'], maxw=maxw, quality=quality)}
-        <figcaption>{_esc(p['name'])} · 实机截图</figcaption></figure>
-        <p class="desc">{_esc(p['desc'])}</p>
-        <ul class="pts">{pts}</ul>
-        <div class="io"><span class="lbl">跳转</span>{_esc(p['next'])}</div>
-        <div class="io"><span class="lbl">限制</span>{_esc(p['limit'])}</div>
-      </article>""")
-        out.append(f"""
-    <section class="sec" id="{s['id']}">
-      <div class="sec-head"><span class="sec-num">{s['num']}</span><h2>{_esc(s['title'])}</h2></div>
-      <p class="intro">{_esc(s['intro'])}</p>
-      <div class="grid">{''.join(cards)}</div>
-    </section>""")
-    return "".join(out)
-
-
-def _clean_table(data):
-    head = "".join(f"<th>{_esc(c)}</th>" for c in data.CLEAN[0])
-    rows = "".join("<tr>" + "".join(f"<td>{_esc(c)}</td>" for c in row) + "</tr>" for row in data.CLEAN[1:])
-    return head, rows
-
-
-def _extra_tables_html(data, minw=0):
-    out = []
-    for t in getattr(data, "EXTRA_TABLES", []):
-        head = "".join(f"<th>{_esc(c)}</th>" for c in t["head"])
-        rows = "".join("<tr>" + "".join(f"<td>{_esc(c)}</td>" for c in row) + "</tr>" for row in t["rows"])
-        style = f' style="min-width:{minw}px"' if minw else ""
-        out.append(f"""
-  <section class="sec" id="tbl-{_esc(t.get('id', ''))}">
-    <div class="sec-head"><span class="sec-num">▦</span><h2>{_esc(t['title'])}</h2></div>
-    <table{style}><thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table>
-  </section>""")
-    return "".join(out)
-
-
-def _tech_rows(data):
-    return "".join(f"<tr><th>{_esc(k)}</th><td>{_esc(v)}</td></tr>" for k, v in data.TECH)
-
-
-def _observe(data):
-    return "".join(f'<div class="concl"><h3>{_esc(t)}</h3><p>{_esc(d)}</p></div>' for t, d in data.OBSERVE)
-
-
-def _method(data):
-    return "".join(f"<li>{_esc(m)}</li>" for m in data.METHOD)
-
-
-def build_html(data, root):
-    img_dir = getattr(data, "IMG_DIR", "shots")
+def _render_html(data, root, img_dir=None):
     pages = [p for s in data.SECTIONS for p in s["pages"]]
 
     nav = []
-    if getattr(data, "LANES", None):
-        nav.append('<a class="nav-page" href="#map">页面结构图</a>')
     for s in data.SECTIONS:
         nav.append(f'<a class="nav-sec" href="#{s["id"]}">{s["num"]}. {_esc(s["title"])}</a>')
         for p in s["pages"]:
@@ -385,211 +380,83 @@ def build_html(data, root):
     stats = getattr(data, "HERO_STATS", None)
     if not stats:
         tabs = getattr(data, "TAB_COUNT", "")
-        stats = [(str(len(pages)), "页面 / 状态"), (tabs, "底部 Tab"), (str(len(pages)), "张真机截图")]
+        stats = [(str(len(pages)), "页面 / 状态"), (tabs, "底部 Tab"), (str(sum(bool(p.get("img")) for p in pages)), "张真机截图")]
 
-    clean_head, clean_rows = _clean_table(data)
+    meta_rows = "".join(f"<tr><th>{_esc(k)}</th><td>{v}</td></tr>" for k, v in data.META)
+    concl = "".join(f'<div class="concl"><h3>{_esc(c)}</h3><p>{_esc(t)}</p></div>' for c, t in data.CONCLUSIONS)
+
+    index_rows = "".join(
+        f'<tr><td><a href="#{p["code"]}">{p["code"]}</a></td><td>{_esc(p["name"])}</td>'
+        f'<td>{_esc(p["path"])}</td><td>{_esc(p["kind"])}</td><td>{_esc(p["desc"][:46])}…</td></tr>'
+        for p in pages)
+
+    sections = []
+    for s in data.SECTIONS:
+        cards = []
+        for p in s["pages"]:
+            pts = "".join(f"<li>{_esc(x)}</li>" for x in p["points"])
+            image = (
+                f'<figure>{_img(root, img_dir, p["img"], p["name"])}<figcaption>{_esc(p["name"])} · 实机截图</figcaption></figure>'
+                if p.get("img")
+                else '<div class="no-shot">未提供截图</div>'
+            )
+            cards.append(f"""
+      <article class="card" id="{p['code']}">
+        <div class="card-head">
+          <span class="code">{p['code']}</span>
+          <h3>{_esc(p['name'])}</h3>
+          <span class="kind">{_esc(p['kind'])}</span>
+        </div>
+        <div class="path">{_esc(p['path'])}</div>
+        {image}
+        <p class="desc">{_esc(p['desc'])}</p>
+        <ul class="pts">{pts}</ul>
+        <div class="io"><span class="lbl">跳转</span>{_esc(p['next'])}</div>
+        <div class="io"><span class="lbl">限制</span>{_esc(p['limit'])}</div>
+      </article>""")
+        sections.append(f"""
+    <section class="sec" id="{s['id']}">
+      <div class="sec-head"><span class="sec-num">{s['num']}</span><h2>{_esc(s['title'])}</h2></div>
+      <p class="intro">{_esc(s['intro'])}</p>
+      <div class="grid">{''.join(cards)}</div>
+    </section>""")
+
+    clean_head = "".join(f"<th>{_esc(c)}</th>" for c in data.CLEAN[0])
+    clean_rows = "".join("<tr>" + "".join(f"<td>{_esc(c)}</td>" for c in row) + "</tr>" for row in data.CLEAN[1:])
+    tech_rows = "".join(f"<tr><th>{_esc(k)}</th><td>{_esc(v)}</td></tr>" for k, v in data.TECH)
+    observe = "".join(f'<div class="concl"><h3>{_esc(t)}</h3><p>{_esc(d)}</p></div>' for t, d in data.OBSERVE)
+    method = "".join(f"<li>{_esc(m)}</li>" for m in data.METHOD)
 
     html = HTML_SHELL.format(
         title=_esc(data.TITLE), sub=_esc(data.SUB), brand=_esc(getattr(data, "BRAND", data.TITLE[:12])),
         brand_sub=_esc(getattr(data, "BRAND_SUB", "")),
         stats="".join(f'<div class="stat"><b>{_esc(v)}</b><span>{_esc(k)}</span></div>' for v, k in stats),
-        meta_rows=_meta_rows(data), concl=_concl(data.CONCLUSIONS), tree=_esc(data.TREE), nav="".join(nav),
-        map_sec=_map_html(data),
-        page_count=len(pages), index_rows=_index_rows(pages),
-        sections=_sections_html(data, root, img_dir),
-        clean_head=clean_head, clean_rows=clean_rows, tech_rows=_tech_rows(data),
-        extra_tables=_extra_tables_html(data),
-        observe=_observe(data), method=_method(data),
+        meta_rows=meta_rows, concl=concl, tree=_esc(data.TREE), nav="".join(nav),
+        page_count=len(pages), index_rows=index_rows, sections="".join(sections),
+        clean_head=clean_head, clean_rows=clean_rows, tech_rows=tech_rows,
+        observe=observe, method=method,
         note=_esc(getattr(data, "NOTE", "")),
         footer=_esc(getattr(data, "FOOTER", "")),
     )
 
-    out = os.path.join(root, data.SLUG + ".html")
-    with open(out, "w", encoding="utf-8") as f:
-        f.write(html)
-    return out
+    return html
 
 
-MOBILE_SHELL = """<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0b0b10">
-<title>{title}</title>
-<style>
-  :root {{ --bg:#0b0b10; --panel:#14141c; --line:#2a2a3a; --txt:#e8e8f2; --dim:#9a9ab0;
-           --accent:#a06bff; --green:#3ddc97; --amber:#ffb020; }}
-  * {{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; }}
-  body {{ margin:0; background:var(--bg); color:var(--txt);
-          font:16px/1.78 "PingFang SC","Microsoft YaHei",system-ui,sans-serif;
-          padding-bottom:64px; }}
-  a {{ color:var(--accent); text-decoration:none; }}
-  .m-top {{ padding:18px 16px 12px; background:linear-gradient(160deg,#241a3d,#0b0b10); }}
-  .m-top h1 {{ margin:0 0 6px; font-size:21px; line-height:1.4; }}
-  .m-top .sub {{ color:var(--dim); font-size:13px; }}
-  .m-stats {{ display:flex; gap:10px; margin-top:14px; overflow-x:auto; padding-bottom:4px; }}
-  .m-stat {{ flex:0 0 auto; background:#181822; border:1px solid var(--line); border-radius:12px; padding:8px 12px; }}
-  .m-stat b {{ color:var(--accent); font-size:18px; margin-right:6px; }}
-  .m-stat span {{ color:var(--dim); font-size:12px; }}
-  nav.m-jump {{ position:sticky; top:0; z-index:20; display:flex; gap:8px; overflow-x:auto;
-                padding:10px 12px; background:rgba(11,11,16,.94); backdrop-filter:blur(8px);
-                border-bottom:1px solid var(--line); }}
-  nav.m-jump a {{ flex:0 0 auto; font-size:13px; color:#d9ccff; border:1px solid #3a2f5c;
-                  background:#1c1730; border-radius:999px; padding:6px 12px; }}
-  main {{ padding:16px 14px 40px; }}
-  section {{ margin:26px 0; scroll-margin-top:64px; }}
-  h2 {{ font-size:18px; margin:0 0 12px; padding-left:10px; border-left:4px solid var(--accent); }}
-  h3 {{ font-size:16px; }}
-  .m-card {{ background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:12px; margin:14px 0; scroll-margin-top:70px; }}
-  .m-card .code {{ font:600 11px/1 ui-monospace,Consolas,monospace; color:#0b0b10; background:var(--accent);
-                   padding:4px 6px; border-radius:5px; margin-right:6px; }}
-  .m-card .kind {{ font-size:11.5px; color:var(--amber); }}
-  .m-card h3 {{ display:inline; margin:0; font-size:15.5px; }}
-  .m-card .path {{ color:var(--dim); font-size:12.5px; margin:6px 0 10px; }}
-  .m-card img {{ width:100%; border-radius:10px; display:block; border:1px solid #26263a; }}
-  .m-card figcaption {{ color:#6f6f88; font-size:11.5px; text-align:center; margin:6px 0 8px; }}
-  .m-card p, .m-card li, .cl p, .m-top h1 {{ overflow-wrap:anywhere; word-break:break-word; }}\n  .m-card p {{ font-size:14.5px; color:#d6d6e6; margin:8px 0; }}
-  .m-card ul {{ padding-left:20px; margin:8px 0; color:#c9c9dc; font-size:14px; }}
-  .m-card li {{ margin:6px 0; }}
-  .m-card .io {{ font-size:13px; color:var(--dim); border-top:1px dashed #262637; padding-top:8px; margin-top:8px; }}
-  .m-card .io .lbl {{ display:inline-block; color:var(--txt); background:#23233a; border-radius:4px; padding:0 6px; margin-right:6px; font-size:12px; }}
-  .kv {{ width:100%; border-collapse:collapse; font-size:14px; table-layout:fixed; }}
-  .kv th, .kv td {{ border-bottom:1px solid var(--line); padding:9px 8px; text-align:left; vertical-align:top; overflow-wrap:anywhere; word-break:break-word; }}
-  .kv th {{ color:var(--dim); font-weight:500; width:34%; }}
-  .mi {{ display:flex; gap:10px; align-items:flex-start; padding:10px 2px; border-bottom:1px solid var(--line); }}
-  .mi-code {{ flex:0 0 auto; font:600 11px/1.6 ui-monospace,Consolas,monospace; color:#0b0b10; background:var(--accent);
-             border-radius:5px; padding:3px 6px; margin-top:2px; }}
-  .mi-body b {{ display:block; font-size:15px; }}
-  .mi-body span {{ display:block; color:var(--dim); font-size:12.5px; margin-top:2px; }}
-  .tbl {{ overflow-x:auto; -webkit-overflow-scrolling:touch; border:1px solid var(--line); border-radius:12px; }}
-  .tbl table {{ border-collapse:collapse; font-size:13px; min-width:560px; }}
-  .tbl th, .tbl td {{ border-bottom:1px solid var(--line); padding:8px 10px; text-align:left; vertical-align:top; }}
-  .tbl th {{ background:#1c1c2a; color:#cfc4ff; position:sticky; top:0; }}
-  .cl {{ background:linear-gradient(160deg,#1a1428,#111119); border:1px solid #2f2745; border-radius:14px; padding:12px 14px; margin:12px 0; }}
-  .cl h3 {{ margin:0 0 6px; font-size:15px; color:#cbb6ff; }}
-  .cl p {{ margin:0; font-size:14px; color:#c6c6d8; }}
-  details {{ background:#101018; border:1px solid var(--line); border-radius:12px; padding:10px 12px; }}
-  details summary {{ cursor:pointer; color:#cfc4ff; font-size:14px; }}
-  pre {{ white-space:pre; overflow-x:auto; font:12.5px/1.7 ui-monospace,Consolas,monospace; color:#cfd0e6; margin:10px 0 0; }}
-  .lane {{ background:#12121b; border:1px solid #262638; border-radius:12px; padding:10px; margin:12px 0; }}
-  .lane-head {{ color:#cfc4ff; font-weight:600; font-size:14px; margin-bottom:8px; }}
-  .node {{ display:block; border-left:3px solid var(--accent); background:#181822; border-radius:9px;
-           padding:8px 10px; margin:8px 0; color:inherit; }}
-  .node b {{ display:block; font-size:14px; }}
-  .node span {{ display:block; font-size:12.5px; color:#8f8fa8; }}
-  .k-content {{ border-left-color:var(--green); }}
-  .k-pay {{ border-left-color:var(--amber); }}
-  .k-sys {{ border-left-color:#5c9dff; }}
-  .rowlabel {{ color:var(--dim); font-size:13px; margin:16px 0 8px; }}
-  .legend {{ display:flex; gap:12px; flex-wrap:wrap; font-size:12px; color:var(--dim); margin-top:10px; }}
-  .legend i {{ display:inline-block; width:9px; height:9px; border-radius:3px; margin-right:5px; }}
-  .top {{ position:fixed; right:14px; bottom:18px; width:46px; height:46px; border-radius:50%;
-          background:#241a3d; border:1px solid #4b3a7a; color:#d9ccff; display:flex; align-items:center;
-          justify-content:center; font-size:18px; z-index:30; }}
-  #lb {{ position:fixed; inset:0; background:rgba(0,0,0,.95); display:none; align-items:center;
-         justify-content:center; z-index:99; }}
-  #lb img {{ max-width:100vw; max-height:100vh; }}
-  footer {{ color:#5f5f78; font-size:12px; border-top:1px solid var(--line); padding-top:14px; margin-top:24px; }}
-</style>
-</head>
-<body>
-<header class="m-top">
-  <h1>{title}</h1>
-  <div class="sub">{sub}</div>
-  <div class="m-stats">{stats}</div>
-</header>
-<nav class="m-jump">
-  <a href="#meta">基本盘</a><a href="#concl">结论</a>{map_link}<a href="#tree">层级树</a>
-  <a href="#index">索引</a><a href="#pages">逐页</a><a href="#clean">功能</a>
-  <a href="#tech">技术</a><a href="#observe">判断</a><a href="#method">方法</a>
-</nav>
-<main>
-  <section id="meta"><h2>调研对象与基本盘</h2><table class="kv">{meta_rows}</table></section>
-  <section id="concl"><h2>结论</h2>{concl}</section>
-  {map_sec}
-  <section id="tree"><h2>页面层级树</h2><details><summary>展开文本树</summary><pre>{tree}</pre></details></section>
-  <section id="index"><h2>页面索引（{page_count}）</h2>{index_cards}</section>
-  <section id="pages"><h2>逐页拆解</h2>{sections}</section>
-  <section id="clean"><h2>功能清单</h2><div class="tbl"><table style="min-width:640px">
-    <thead><tr>{clean_head}</tr></thead><tbody>{clean_rows}</tbody></table></div></section>
-  <section id="tech"><h2>技术观察</h2><table class="kv">{tech_rows}</table></section>
-  {extra_tables}
-  <section id="observe"><h2>产品判断</h2>{observe}</section>
-  <section id="method"><h2>方法与边界</h2><ul>{method}</ul><p class="note">{note}</p></section>
-  <footer>{footer}</footer>
-</main>
-<a class="top" href="#top" aria-label="回到顶部">↑</a>
-<div id="lb"><img alt=""></div>
-<script>
-  var lb = document.getElementById('lb'), lbImg = lb.querySelector('img');
-  document.addEventListener('click', function (e) {{
-    if (e.target.tagName === 'IMG' && e.target.closest('.m-card')) {{
-      lbImg.src = e.target.src; lb.style.display = 'flex'; e.preventDefault();
-    }}
-    if (e.target === lb) lb.style.display = 'none';
-  }});
-</script>
-</body>
-</html>"""
+def build_html(data, root, img_dir=None, out_html=None, overwrite=False):
+    root = resolve_project_root(root)
+    pages = _validate_report_data(data)
+    folder = _prepare_image_dir(data, root, pages, img_dir)
+    html_text = _render_html(data, str(root), folder)
+    candidate = root / (data.SLUG + ".html") if out_html is None else out_html
+    target = resolve_project_path(root, candidate, "HTML output")
+    if target.suffix.casefold() != ".html":
+        raise ValueError("HTML output filename must use the .html extension")
+    _write_outputs(root, {target: html_text}, overwrite)
+    return str(target)
 
 
-def _map_html_mobile(data):
-    lanes = getattr(data, "LANES", None)
-    if not lanes:
-        return ""
-    def node(n):
-        label, sub, kind, goto = (list(n) + ["", "", "func", ""])[:4]
-        inner = f'<b>{_esc(label)}</b><span>{_esc(sub)}</span>'
-        if goto:
-            return f'<a class="node k-{kind}" href="#{_esc(goto)}">{inner}</a>'
-        return f'<div class="node k-{kind}">{inner}</div>'
-    blocks = "".join(
-        f'<div class="lane"><div class="lane-head">{_esc(l["title"])}</div>'
-        f'{"".join(node(n) for n in l.get("nodes", []))}</div>' for l in lanes)
-    rows = "".join(
-        f'<div class="rowlabel">{_esc(r["label"])}</div>'
-        f'{"".join(node(n) for n in r.get("nodes", []))}' for r in getattr(data, "ROWS", []))
-    return (f'<section id="map"><h2>页面结构图</h2>'
-            f'<p style="color:#9a9ab0;font-size:13.5px">{_esc(getattr(data, "MAP_INTRO", ""))}</p>'
-            f'{blocks}{rows}'
-            '<div class="legend"><span><i style="background:#a06bff"></i>功能</span>'
-            '<span><i style="background:#3ddc97"></i>内容</span>'
-            '<span><i style="background:#ffb020"></i>付费</span>'
-            '<span><i style="background:#5c9dff"></i>系统</span></div></section>')
-
-
-def build_mobile(data, root):
-    img_dir = getattr(data, "IMG_DIR", "shots")
-    pages = [p for s in data.SECTIONS for p in s["pages"]]
-    stats = getattr(data, "HERO_STATS", None)
-    if not stats:
-        stats = [(str(len(pages)), "页面"), (getattr(data, "TAB_COUNT", ""), "Tab")]
-    clean_head, clean_rows = _clean_table(data)
-    map_sec = _map_html_mobile(data)
-    html = MOBILE_SHELL.format(
-        title=_esc(data.TITLE), sub=_esc(data.SUB),
-        stats="".join(f'<div class="m-stat"><b>{_esc(v)}</b><span>{_esc(k)}</span></div>' for v, k in stats),
-        map_link='<a href="#map">结构图</a>' if map_sec else "",
-        meta_rows=_meta_rows(data), concl=_concl(data.CONCLUSIONS), map_sec=map_sec,
-        tree=_esc(data.TREE), page_count=len(pages),
-        index_cards=_index_cards(pages),
-        sections=_sections_html(data, root, img_dir, maxw=760, quality=72, card_cls="m-card"),
-        clean_head=clean_head, clean_rows=clean_rows, tech_rows=_tech_rows(data),
-        extra_tables=_extra_tables_html(data),
-        observe=_observe(data), method=_method(data),
-        note=_esc(getattr(data, "NOTE", "")), footer=_esc(getattr(data, "FOOTER", "")),
-    )
-    out = os.path.join(root, data.SLUG + "_mobile.html")
-    with open(out, "w", encoding="utf-8") as f:
-        f.write(html)
-    return out
-
-
-def build_md(data, root, prefix, out_name, inline=False):
-    import re
+def _render_md(data, root, prefix, out_name):
     plain = lambda s: re.sub(r"<[^>]+>", "", str(s))
-    img_dir = getattr(data, "IMG_DIR", "shots")
     pages = [p for s in data.SECTIONS for p in s["pages"]]
     L = []
     A = L.append
@@ -597,9 +464,6 @@ def build_md(data, root, prefix, out_name, inline=False):
     A("")
     A(f"> {data.SUB}")
     A("")
-    if getattr(data, "HTML_NAME", ""):
-        A(f"> 桌面版结构图：`{data.HTML_NAME}`　手机版：`{getattr(data, 'MOBILE_NAME', '')}`")
-        A("")
     A("## 一、调研对象与基本盘")
     A("")
     A("| 项目 | 内容 |")
@@ -640,12 +504,12 @@ def build_md(data, root, prefix, out_name, inline=False):
             A(f"- **路径**：{p['path']}")
             A(f"- **类型**：{p['kind']}")
             A("")
-            if inline:
-                A(f'<img alt="{p["name"]}" src="data:image/jpeg;base64,{_b64(root, img_dir, p["img"], 900, 76)}" style="max-width:100%">')
+            if p.get("img"):
+                A(f"![{p['name']}]({prefix}{p['img']}.jpg)")
+                A("")
+                A(f"*{p['name']} · 实机截图*")
             else:
-                A(f"![{p['name']}]({prefix}{img_dir}/{p['img']}.jpg)")
-            A("")
-            A(f"*{p['name']} · 实机截图*")
+                A("*未提供截图*")
             A("")
             A(f"**页面说明**：{p['desc']}")
             A("")
@@ -670,14 +534,6 @@ def build_md(data, root, prefix, out_name, inline=False):
     for k, v in data.TECH:
         A(f"| {k} | {v.replace('|', chr(92)+'|')} |")
     A("")
-    for t in getattr(data, "EXTRA_TABLES", []):
-        A(f"## {t['title']}")
-        A("")
-        A("| " + " | ".join(t["head"]) + " |")
-        A("|" + "---|" * len(t["head"]))
-        for row in t["rows"]:
-            A("| " + " | ".join(str(c).replace("|", "\\|") for c in row) + " |")
-        A("")
     A("## 八、产品判断")
     A("")
     for t, d in data.OBSERVE:
@@ -695,22 +551,41 @@ def build_md(data, root, prefix, out_name, inline=False):
     A("---")
     A(getattr(data, "FOOTER", ""))
 
-    out = os.path.join(root, out_name)
-    with open(out, "w", encoding="utf-8") as f:
-        f.write("\n".join(L))
-    return out
+    return "\n".join(L)
 
 
-def build(data, root="."):
-    """Emit five files: desktop html, mobile html, md (+shots), single-file md, feishu md."""
-    root = os.path.abspath(root)
-    outs = [
-        build_html(data, root),
-        build_mobile(data, root),
-        build_md(data, root, "", data.SLUG + ".md"),
-        build_md(data, root, "", data.SLUG + "_single.md", inline=True),
-        build_md(data, root, "@./", "feishu_doc.md"),
-    ]
-    for p in outs:
-        print(f"{os.path.basename(p):32s} {os.path.getsize(p)/1048576:6.2f} MB")
-    return outs
+def build_md(data, root, prefix, out_name, overwrite=False):
+    root = resolve_project_root(root)
+    _validate_report_data(data)
+    target = resolve_project_path(root, out_name, "Markdown output")
+    if target.suffix.casefold() != ".md":
+        raise ValueError("Markdown output filename must use the .md extension")
+    content = _render_md(data, root, prefix, target.name)
+    _write_outputs(root, {target: content}, overwrite)
+    return str(target)
+
+
+def build(data, root=".", out_html=None, img_dir=None, overwrite=False):
+    root = resolve_project_root(root)
+    pages = _validate_report_data(data)
+    folder = _prepare_image_dir(data, root, pages, img_dir)
+
+    html_candidate = root / (data.SLUG + ".html") if out_html is None else out_html
+    html_target = resolve_project_path(root, html_candidate, "HTML output")
+    if html_target.suffix.casefold() != ".html":
+        raise ValueError("HTML output filename must use the .html extension")
+    _safe_component(html_target.name, "HTML output filename")
+    md_target = resolve_project_path(root, root / (data.SLUG + ".md"), "Markdown output")
+    feishu_target = resolve_project_path(root, root / "feishu_doc.md", "Feishu Markdown output")
+    targets = [html_target, md_target, feishu_target]
+    md_prefix = "" if folder == "." else folder.rstrip("/") + "/"
+    feishu_prefix = "@./" if folder == "." else "@./" + folder.rstrip("/") + "/"
+    contents = {
+        html_target: _render_html(data, str(root), folder),
+        md_target: _render_md(data, root, md_prefix, md_target.name),
+        feishu_target: _render_md(data, root, feishu_prefix, feishu_target.name),
+    }
+    written = _write_outputs(root, contents, overwrite)
+    for path in written:
+        print(f"{path}  {path.stat().st_size / 1048576:.2f} MB")
+    return tuple(str(path) for path in written)

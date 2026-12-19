@@ -6,16 +6,26 @@ param(
     [int]$Y = -1,
     [string]$Out = "shot.png",
     [string]$TitleLike = "",
-    [switch]$RelativeMove
+    [switch]$RelativeMove,
+    [switch]$ConfirmAction,
+    [switch]$ConfirmDataCapture
 )
 
 # Windows desktop client capture/click helper.
 #   .\win_ctl.ps1 -Action list
-#   .\win_ctl.ps1 -Action capture -Hwnd 123456 -Out .\L0_home.png
-#   .\win_ctl.ps1 -Action click   -Hwnd 123456 -X 120 -Y 340
+#   .\win_ctl.ps1 -Action capture -Hwnd 123456 -Out .\L0_home.png -ConfirmDataCapture
+#   .\win_ctl.ps1 -Action click   -Hwnd 123456 -X 120 -Y 340 -ConfirmAction
 # X/Y are relative to the window's top-left corner. Prefer clicking with the
 # same privilege level as the target process (see win_admin.ps1), otherwise
 # UIPI silently drops the input and nothing happens.
+
+if (($Action -eq "click" -or $Action -eq "focus") -and -not $ConfirmAction) {
+    throw "UI input/focus changes app state. Confirm user authorization with -ConfirmAction after visually checking the target."
+}
+if ($Action -eq "capture" -and -not $ConfirmDataCapture) {
+    throw "Window capture may include sensitive screen content. Confirm a test/non-sensitive screen with -ConfirmDataCapture."
+}
+if ($Action -eq "capture" -and (Test-Path -LiteralPath $Out)) { throw "Refusing to overwrite existing capture: $Out" }
 
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
@@ -128,6 +138,7 @@ switch ($Action) {
         $h = [IntPtr]$Hwnd
         $r0 = Get-Rect $h
         if (Test-Offscreen $r0) { throw "window is minimized/offscreen; restore it before clicking" }
+        if ($X -ge ($r0.Right - $r0.Left) -or $Y -ge ($r0.Bottom - $r0.Top)) { throw "click coordinate is outside the target window" }
         [void][Win32]::SetForegroundWindow($h)
         Start-Sleep -Milliseconds 120
         $t = Get-ClickTarget $h $X $Y

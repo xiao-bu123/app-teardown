@@ -81,7 +81,7 @@ $x.SelectNodes("//node") | Where-Object { $_.text -or $_.'content-desc' } |
 
 - `input text` 只吃 ASCII。中文搜索词要么用剪贴板方案，要么换英文关键词。
 - `keyevent 4` 是返回，但**部分页面禁用返回**（充值页、部分 H5）；退回靠点 Tab。
-- 系统权限弹窗（VPN/通知/位置）先截图再决定：调研类一律优先拒绝；VPN 类可接受，
+- 系统权限弹窗（VPN/通知/位置）先截图；默认拒绝非必要权限。不得为调研擅自启用 VPN、授予权限或改变系统配置；需要时先说明影响并取得用户明确授权。
   **验证完立刻停止**，别让手机带着别人的隧道跑。
 - 支付页停在收银台；下载类广告点关闭，别真装第三方 App。
 - 别对着一个「点了没反应」的按钮反复点——先记录为缺陷，换个入口再试。
@@ -89,7 +89,9 @@ $x.SelectNodes("//node") | Where-Object { $_.text -or $_.'content-desc' } |
 ## 环境坑（Windows + PowerShell 5.1）
 
 1. 没有 `pwsh`，只有 `powershell.exe`；执行策略会拦脚本 →
-   `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\cap.ps1 -Name L0_home`。
+   `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\cap.ps1 -Name L0_home -ConfirmDataCapture`。
+
+`cap.ps1` 的 tap/back 操作还需 `-ConfirmAction`；UI 层级和截图采集需 `-ConfirmDataCapture` 并确认画面不含敏感信息。脚本拒绝覆盖本地截图/UI dump。只在用户授权的测试设备中输入，不点支付、注销、账号修改、权限授予或生产发布等动作。
 2. `$HOME` 是只读自动变量，参数别起名 `-Home`，否则 `VariableNotWritable`。
 3. 包一层脚本调 adb 偶尔**进程不退出**（命令已跑完但挂住）→ 直接逐条执行 adb 命令更稳，
    或用 `Start-Process` 起独立进程。

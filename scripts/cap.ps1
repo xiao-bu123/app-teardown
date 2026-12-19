@@ -5,12 +5,27 @@ param(
     [switch]$Back,
     [switch]$List,
     [int]$WaitMs = 1500,
-    [string]$OutDir = $PSScriptRoot
+    [string]$OutDir = $PSScriptRoot,
+    [switch]$ConfirmAction,
+    [switch]$ConfirmDataCapture
 )
 
 # Cold-start helper. Windows PowerShell 5.1 has no $PSScriptRoot issue, but the
 # $HOME automatic variable is read-only: never name a parameter $Home.
-# Call with: powershell.exe -NoProfile -ExecutionPolicy Bypass -File cap.ps1 -Name L0_home
+# Input actions require -ConfirmAction after the user authorized this exact exploration.
+# Screenshots/UI hierarchy export require -ConfirmDataCapture and a test/non-sensitive screen.
+
+if (($Back -or ($X -ge 0 -and $Y -ge 0)) -and -not $ConfirmAction) {
+    throw "Back/tap sends input to the connected device. Confirm the user authorized this action with -ConfirmAction."
+}
+if (($X -ge 0) -xor ($Y -ge 0)) { throw "Specify both -X and -Y, or neither." }
+if (($Name -ne "" -or $List) -and -not $ConfirmDataCapture) {
+    throw "Screenshot/UI hierarchy capture requires explicit -ConfirmDataCapture after confirming a test or non-sensitive screen."
+}
+if ($Name -ne "" -and [System.IO.Path]::GetFileName($Name) -ne $Name) { throw "-Name must be a simple filename stem." }
+if (-not (Test-Path -LiteralPath $OutDir -PathType Container)) { throw "Output directory does not exist: $OutDir" }
+if ($Name -ne "" -and (Test-Path -LiteralPath (Join-Path $OutDir "$Name.png"))) { throw "Refusing to overwrite existing screenshot: $Name.png" }
+if ($List -and (Test-Path -LiteralPath (Join-Path $OutDir "_ui.xml"))) { throw "Refusing to overwrite existing UI dump: _ui.xml" }
 
 if ($Back) { adb shell input keyevent 4 | Out-Null; Start-Sleep -Milliseconds $WaitMs }
 if ($X -ge 0 -and $Y -ge 0) { adb shell input tap $X $Y | Out-Null; Start-Sleep -Milliseconds $WaitMs }

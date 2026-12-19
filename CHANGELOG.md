@@ -1,5 +1,7 @@
 # Changelog
 
+> V2.0 起版本记录改为交付文档：[V21-DELIVERY.md](V21-DELIVERY.md)（V2.1.1）与 [V22-DELIVERY.md](V22-DELIVERY.md)（V2.2 Final Polish）。以下保留 V1.x 历史。
+
 ## 1.2 — 2026-11-18
 
 - `report_lib.build()` 一次产出五个文件：桌面 html、手机 html、md、单文件 md（data URI）、飞书 md。
